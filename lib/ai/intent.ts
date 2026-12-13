@@ -9,6 +9,7 @@ export const INTENTS = [
   "chase_orders", // call suppliers for a set of orders
   "recall_supplier", // call one named supplier again
   "list_risky", // which orders are at risk / late
+  "filter_orders", // show only some orders on screen ("delayed wale dikhao")
   "order_status", // status of one PO or supplier
   "send_whatsapp", // send WhatsApp to suppliers of matching orders
   "summary", // overall summary
@@ -32,6 +33,10 @@ export const IntentSchema = z.object({
     .array(z.enum(ORDER_STATUSES))
     .nullable()
     .describe("Order statuses to include. 'not confirmed' = pending, unclear, no_answer. null if not mentioned."),
+  listFilter: z
+    .enum(["all", "open", "due7", "at_risk", ...ORDER_STATUSES])
+    .nullable()
+    .describe("filter_orders only: which orders to show. 'all' to clear the filter, 'due7' = due in 7 days and unconfirmed, 'at_risk' = at risk, or one status. null otherwise."),
   supplierName: z.string().nullable().describe("Supplier, customer or patient name as spoken, e.g. 'Sharma'. null if none."),
   audience: z
     .enum(CONTACT_ROLES)
@@ -60,6 +65,7 @@ Map the command to one intent:
 - chase_orders: call contacts about orders or bookings ("is hafte due orders ke suppliers ko call karo", "kal ke tiffin customers ko confirm karo", "patients ko appointment ke liye call karo").
 - recall_supplier: call one named supplier again ("Sharma ko dobara call karo").
 - list_risky: which orders are late or at risk ("kaunse orders risk mein hain?").
+- filter_orders: show only some orders on screen, without calling anyone ("delayed wale dikhao", "show dispatched orders", "sirf pending dikhao", "at risk wale dikhao", "sab dikhao", "filter hatao").
 - order_status: status of a specific PO or supplier ("PO 4521 ka status?").
 - send_whatsapp: message suppliers on WhatsApp ("delay wale orders WhatsApp pe bhej do").
 - summary: overall picture, including how much time was saved today ("aaj ka summary batao", "aaj kitna time bacha?").
@@ -73,6 +79,7 @@ Map the command to one intent:
 
 Rules:
 - "not confirmed" / "confirm nahi hue" means statuses pending, unclear and no_answer.
+- "dikhao" / "show" / "filter" with an order status or "at risk" (and no "call" or "phone") is filter_orders, not chase_orders. "Patients dikhao" or "clinic dikhao" (a tab or business) is still navigate. "Sent" / "bhej diya" / "nikal gaya" means dispatched; "late" / "der" means delayed; "jawab nahi diya" means no_answer.
 - "this week" / "is hafte" means dueWithinDays 7; "aaj" 0; "kal tak" 1.
 - Normalise PO numbers to "PO-<digits>". Spoken digits like "char paanch do ek" mean 4521.
 - If a field is not mentioned, use null (or [] for poNumbers). Never invent supplier names.
@@ -94,6 +101,7 @@ function nothing(): Intent {
     lateThresholdDays: null,
     replyLanguage: "hi",
     confidence: 0,
+    listFilter: null,
     targetBusiness: null,
     trustRank: null,
     unsupportedWhat: null,

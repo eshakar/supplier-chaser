@@ -43,13 +43,16 @@ export function useVoice(opts: { sarvam: boolean }) {
   const [phase, setPhase] = useState<VoicePhase>("idle");
   const [interim, setInterim] = useState("");
   const stopRef = useRef<(() => void) | null>(null);
+  // Stop asked for before the mic was ready (Space tapped and released quickly).
+  const stopEarly = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const supported = typeof window !== "undefined" && (Boolean(navigator.mediaDevices?.getUserMedia) || Boolean(getRecognitionCtor()));
 
   // ---------- Listening ----------
 
-  const listenSarvam = useCallback(async (choice: LanguageChoice): Promise<HeardResult | null> => {
+  // `hold`: push-to-talk. Keep recording through pauses until stopListening() (key released).
+  const listenSarvam = useCallback(async (choice: LanguageChoice, hold = false): Promise<HeardResult | null> => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg", "audio/mp4"].find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
     const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
@@ -84,7 +87,8 @@ export function useVoice(opts: { sarvam: boolean }) {
         heardSpeech = true;
         lastLoud = now;
       }
-      if ((heardSpeech && now - lastLoud > SILENCE_MS) || now - started > MAX_RECORD_MS || (!heardSpeech && now - started > NO_SPEECH_MS)) {
+      const quietTooLong = !hold && ((heardSpeech && now - lastLoud > SILENCE_MS) || (!heardSpeech && now - started > NO_SPEECH_MS));
+      if (quietTooLong || now - started > MAX_RECORD_MS) {
         stop();
         return;
       }
@@ -94,6 +98,7 @@ export function useVoice(opts: { sarvam: boolean }) {
     recorder.start();
     setPhase("listening");
     requestAnimationFrame(tick);
+    if (stopEarly.current) stop();
 
     const blob = await done;
     stream.getTracks().forEach((t) => t.stop());
@@ -117,16 +122,17 @@ export function useVoice(opts: { sarvam: boolean }) {
     return { transcript: data.transcript, confidence: null, language: data.language, engine: "sarvam" };
   }, []);
 
-  const listenBrowser = useCallback((choice: LanguageChoice): Promise<HeardResult> => {
+  const listenBrowser = useCallback((choice: LanguageChoice, hold = false): Promise<HeardResult> => {
     const Ctor = getRecognitionCtor();
     if (!Ctor) return Promise.reject(new Error("Speech recognition is not supported in this browser. Use Chrome, or type instead."));
     return new Promise((resolve, reject) => {
       const rec = new Ctor();
       rec.lang = recognitionLocale(choice);
       rec.interimResults = true;
-      rec.continuous = false;
+      rec.continuous = hold;
       rec.maxAlternatives = 1;
       let finalText = "";
+      let lastText = "";
       let confidence: number | null = null;
       rec.onresult = (e) => {
         let text = "";
@@ -138,6 +144,7 @@ export function useVoice(opts: { sarvam: boolean }) {
             confidence = r[0].confidence || null;
           }
         }
+        lastText = text;
         setInterim(text);
       };
       rec.onerror = (e) => {
@@ -146,24 +153,28 @@ export function useVoice(opts: { sarvam: boolean }) {
       };
       rec.onend = () => {
         stopRef.current = null;
+        // Released mid-word: keep what was heard so far rather than dropping it.
+        if (hold && !finalText && lastText) return resolve({ transcript: lastText.trim(), confidence: null, language: null, engine: "browser" });
         resolve({ transcript: finalText.trim(), confidence: finalText ? confidence : 0, language: null, engine: "browser" });
       };
       stopRef.current = () => rec.stop();
       rec.start();
       setPhase("listening");
+      if (stopEarly.current) rec.stop();
     });
   }, []);
 
   const listen = useCallback(
-    async (choice: LanguageChoice): Promise<HeardResult> => {
+    async (choice: LanguageChoice, hold = false): Promise<HeardResult> => {
       setInterim("");
+      stopEarly.current = false;
       stopSpeaking();
       try {
         if (opts.sarvam && typeof navigator.mediaDevices?.getUserMedia === "function") {
-          const r = await listenSarvam(choice);
+          const r = await listenSarvam(choice, hold);
           if (r) return r;
         }
-        return await listenBrowser(choice);
+        return await listenBrowser(choice, hold);
       } finally {
         setPhase("idle");
       }
@@ -171,7 +182,10 @@ export function useVoice(opts: { sarvam: boolean }) {
     [opts.sarvam, listenSarvam, listenBrowser],
   );
 
-  const stopListening = useCallback(() => stopRef.current?.(), []);
+  const stopListening = useCallback(() => {
+    if (stopRef.current) stopRef.current();
+    else stopEarly.current = true;
+  }, []);
 
   // ---------- Speaking ----------
 

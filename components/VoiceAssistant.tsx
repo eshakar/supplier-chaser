@@ -8,6 +8,7 @@ import type { Language } from "@/lib/db/schema";
 import { LANGUAGE_CHIPS, type LanguageChoice } from "@/lib/voice/languages";
 import { PlanCard } from "./PlanCard";
 import { roleConfig, type BusinessId, type ContactRole } from "@/lib/business";
+import type { OrderFilter } from "@/lib/order-filters";
 
 const MIN_CONFIDENCE = 0.7;
 
@@ -30,6 +31,7 @@ export function VoiceAssistant({
   onRole,
   onNavigate,
   onHighlight,
+  onFilter,
   onCallsQueued,
   announcement,
 }: {
@@ -42,6 +44,8 @@ export function VoiceAssistant({
   /** "Open the clinic", "PO 4521 kholo". */
   onNavigate: (to: { business?: BusinessId; role?: ContactRole; orderId?: number }) => void;
   onHighlight: (ids: number[]) => void;
+  /** "Delayed wale dikhao": set the order list filter. */
+  onFilter: (filter: OrderFilter) => void;
   onCallsQueued: (batchId: string, language: Language) => void;
   /** Text to speak when it changes (e.g. the batch summary). */
   announcement: { id: string; text: string } | null;
@@ -140,6 +144,11 @@ export function VoiceAssistant({
           if (reply.orderIds) onHighlight(reply.orderIds);
           await say(reply.say);
           return false;
+        case "filter":
+          onHighlight([]);
+          onFilter(reply.filter);
+          await say(reply.say);
+          return false;
         case "not_understood":
           await say(reply.say);
           return false;
@@ -150,7 +159,7 @@ export function VoiceAssistant({
           return false;
       }
     },
-    [cancelPlan, onHighlight, onNavigate, say, setPlan, startCalls],
+    [cancelPlan, onFilter, onHighlight, onNavigate, say, setPlan, startCalls],
   );
 
   const send = useCallback(
@@ -217,6 +226,53 @@ export function VoiceAssistant({
     }
   }, [accept, choice, voice]);
 
+  // Push-to-talk: hold Space to speak, release to send. One turn only (no hands-free follow-up).
+  const holding = useRef(false);
+  const holdTalk = useCallback(async () => {
+    setError(null);
+    try {
+      const heard = await voice.listen(choice, true);
+      await accept(heard);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Microphone error");
+    }
+  }, [accept, choice, voice]);
+  const canHold = useRef(false);
+  useEffect(() => {
+    canHold.current = !thinking && voice.phase !== "transcribing" && voice.phase !== "listening";
+  }, [thinking, voice.phase]);
+  useEffect(() => {
+    const typingIn = (t: EventTarget | null) =>
+      t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
+    const down = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || typingIn(e.target)) return;
+      e.preventDefault(); // no page scroll, no button "click"
+      if (e.repeat || holding.current || !canHold.current) return;
+      holding.current = true;
+      void holdTalk();
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || !holding.current) return;
+      e.preventDefault();
+      holding.current = false;
+      voice.stopListening();
+    };
+    // Window lost focus while Space was held: stop, or it would record until the time limit.
+    const blur = () => {
+      if (!holding.current) return;
+      holding.current = false;
+      voice.stopListening();
+    };
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up, true);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("keyup", up, true);
+      window.removeEventListener("blur", blur);
+    };
+  }, [holdTalk, voice]);
+
   const onMic = () => {
     if (voice.phase === "listening") return voice.stopListening();
     if (voice.phase === "speaking") voice.stopSpeaking();
@@ -227,7 +283,7 @@ export function VoiceAssistant({
   const status =
     voice.phase === "listening" ? "Listening… सुन रही हूँ" :
     busy ? "Thinking…" :
-    voice.phase === "speaking" ? "Speaking…" : "Tap and speak";
+    voice.phase === "speaking" ? "Speaking…" : "Tap and speak · or hold Space";
 
   const lastUser = [...turns].reverse().find((t) => t.role === "user");
   const lastAssistant = [...turns].reverse().find((t) => t.role === "assistant");

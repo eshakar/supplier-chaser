@@ -145,6 +145,11 @@ export default function Home() {
       setQuery("");
     }
   }, []);
+  // "Delayed wale dikhao": the assistant sets the same filter as the chips.
+  const onFilter = useCallback((f: OrderFilter) => {
+    setFilter(f);
+    setQuery("");
+  }, []);
   const onCallsQueued = useCallback((id: string, language: Language) => setBatch({ id, language }), []);
   const onBatchDone = useCallback((text: string) => setAnnouncement({ id: `${Date.now()}`, text }), []);
 
@@ -260,7 +265,7 @@ export default function Home() {
         </div>
 
         <aside className="lg:sticky lg:top-24">
-          <VoiceAssistant sarvam={Boolean(providers?.sarvam)} business={business.id} role={scope?.role ?? "supplier"} onRole={onRole} onNavigate={onNavigate} onHighlight={onHighlight} onCallsQueued={onCallsQueued} announcement={announcement} />
+          <VoiceAssistant sarvam={Boolean(providers?.sarvam)} business={business.id} role={scope?.role ?? "supplier"} onRole={onRole} onNavigate={onNavigate} onHighlight={onHighlight} onFilter={onFilter} onCallsQueued={onCallsQueued} announcement={announcement} />
         </aside>
       </div>
 

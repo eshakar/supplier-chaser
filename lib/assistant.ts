@@ -8,6 +8,7 @@ import type { Trust } from "./trust-rules";
 import { todayStats } from "./stats";
 import { formatDuration } from "./time-saved";
 import { diffDays, formatDate, todayISO } from "./dates";
+import { matchesFilter, type OrderFilter } from "./order-filters";
 
 // ---------- Types shared with the client ----------
 
@@ -33,6 +34,7 @@ export type Plan = {
 export type AssistantReply =
   | { kind: "plan"; say: string; plan: Plan }
   | { kind: "answer"; say: string; orderIds?: number[]; role?: ContactRole }
+  | { kind: "filter"; say: string; filter: OrderFilter }
   | { kind: "navigate"; say: string; business?: BusinessId; role?: ContactRole; orderId?: number }
   | { kind: "choose"; say: string; options: { supplierId: number; name: string; city: string }[]; intent: Intent }
   | { kind: "confirm" }
@@ -103,6 +105,10 @@ const T = {
       : rank === "worst"
         ? l === "hi" ? `सबसे कम भरोसेमंद: ${items.join("; ")}। इनका बैकअप सप्लायर तैयार रखें।` : `Least reliable: ${items.join("; ")}. Keep a backup supplier ready for these.`
         : l === "hi" ? `सबसे भरोसेमंद: ${items.join("; ")}।` : `Most reliable: ${items.join("; ")}.`,
+  filtered: (l: L, n: Nouns, what: string, count: number) =>
+    count === 0
+      ? l === "hi" ? `${what} कोई ${n.items.hi} नहीं है।` : `There are no ${what} ${n.items.many}.`
+      : l === "hi" ? `${count} ${what} ${n.items.hi} दिखा रही हूँ।` : `Showing ${count} ${what} ${count === 1 ? n.items.one : n.items.many}.`,
   opening: (l: L, what: string) => (l === "hi" ? `${what} खोल रही हूँ।` : `Opening ${what}.`),
   atStakeTotal: (l: L, total: string) => (l === "hi" ? ` कुल ${total} दांव पर।` : ` In total ${total} at stake.`),
 };
@@ -250,6 +256,19 @@ export function respond(intent: Intent, tab: Scope, opts: { chosenSupplierId?: n
       const ranked = [...bySupplier.values()].sort((a, b) => (rank === "worst" ? a.trust!.score - b.trust!.score : b.trust!.score - a.trust!.score)).slice(0, 3);
       const items = ranked.map((o) => `${o.supplier.name} (${o.trust!.score}/100, ${o.trust!.label})`);
       return { kind: "answer", say: T.trust(l, rank, items), orderIds: listOrders(sc).filter((o) => ranked.some((r) => r.supplierId === o.supplierId)).map((o) => o.id), role: "supplier" };
+    }
+
+    case "filter_orders": {
+      const filter: OrderFilter | null = intent.listFilter ?? (intent.statuses?.length === 1 ? intent.statuses[0] : null);
+      if (!filter) return { kind: "not_understood", say: T.notUnderstood(l, n) };
+      const count = all.filter((o) => matchesFilter(o, filter, today)).length;
+      const what =
+        filter === "all" ? (l === "hi" ? "सारे" : "all")
+        : filter === "open" ? (l === "hi" ? "खुले" : "open")
+        : filter === "due7" ? (l === "hi" ? "इस हफ़्ते के बिना कन्फ़र्म" : "unconfirmed due-this-week")
+        : filter === "at_risk" ? (l === "hi" ? "रिस्क वाले" : "at-risk")
+        : n.labels[l][filter].toLowerCase();
+      return { kind: "filter", say: T.filtered(l, n, what, count), filter };
     }
 
     case "navigate": {
